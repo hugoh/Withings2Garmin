@@ -350,18 +350,8 @@ def sync_data(args):
         return 1
 
 
-def _sync_data_locked(args, logger):
-    """The actual sync logic, called with the sync lock already held."""
-    # Initialize clients
-    logger.debug("Initializing Withings client...")
-    withings = WithingsClient()
-
-    garmin = None
-    if args.garmin:
-        logger.debug("Initializing Garmin client...")
-        garmin = GarminClient()
-
-    # Determine date range
+def _date_range(args, withings: WithingsClient) -> tuple[datetime, datetime]:
+    """The requested window, defaulting to since the last sync until now."""
     if args.from_date:
         start_date = datetime.strptime(args.from_date, "%Y-%m-%d")
     else:
@@ -373,6 +363,70 @@ def _sync_data_locked(args, logger):
         end_date = datetime.strptime(args.to_date, "%Y-%m-%d")
     else:
         end_date = datetime.now()
+
+    return start_date, end_date
+
+
+def _upload_to_garmin(
+    args,
+    withings: WithingsClient,
+    garmin: GarminClient,
+    measurements: list[dict],
+    height: float | None,
+    start_date: datetime,
+    end_date: datetime,
+) -> None:
+    """Upload whatever Garmin doesn't have yet, and record the progress."""
+    logger = logging.getLogger(__name__)
+
+    already_on_garmin, to_upload = _classify_for_garmin_upload(
+        measurements, withings, garmin, start_date, end_date, args.force
+    )
+
+    if already_on_garmin:
+        logger.info(
+            f"{len(already_on_garmin)} measurement(s) already present "
+            "on Garmin; skipping"
+        )
+        if not args.dry_run:
+            withings.mark_synced(already_on_garmin)
+
+    if not to_upload:
+        logger.info("Nothing new to upload to Garmin")
+    elif args.dry_run:
+        logger.info(
+            f"[dry-run] Would upload {len(to_upload)} measurement(s) to Garmin Connect"
+        )
+    else:
+        fit_data = convert_to_fit(to_upload, height)
+        logger.info(f"Uploading {len(to_upload)} measurement(s) to Garmin Connect...")
+        if not garmin.upload_file(fit_data):
+            raise GarminException("Failed to upload to Garmin Connect")
+        logger.info("Successfully uploaded to Garmin Connect")
+        withings.mark_synced(to_upload)
+
+    # Advance the cursor whenever the window was fully handled,
+    # including when there was nothing new to upload, so an
+    # already-fully-synced window doesn't get re-fetched and re-checked
+    # against Garmin on every run. A failed upload raises above, so it
+    # retries next time. Automatic-range runs only (-f runs never
+    # advance it), and a dry run must not mutate any state.
+    if not args.from_date and not args.dry_run:
+        withings.set_last_sync()
+
+
+def _sync_data_locked(args, logger):
+    """The actual sync logic, called with the sync lock already held."""
+    # Initialize clients
+    logger.debug("Initializing Withings client...")
+    withings = WithingsClient()
+
+    garmin = None
+    if args.garmin:
+        logger.debug("Initializing Garmin client...")
+        garmin = GarminClient()
+
+    start_date, end_date = _date_range(args, withings)
 
     logger.info(f"Syncing data from {start_date.date()} to {end_date.date()}")
 
@@ -413,47 +467,11 @@ def _sync_data_locked(args, logger):
             f.write(fit_data)
         logger.info(f"Saved FIT file to {args.output_fit}")
 
-    # Upload to Garmin if requested
     if args.garmin:
         assert garmin is not None  # constructed above whenever args.garmin
-
-        already_on_garmin, to_upload = _classify_for_garmin_upload(
-            measurements, withings, garmin, start_date, end_date, args.force
+        _upload_to_garmin(
+            args, withings, garmin, measurements, height, start_date, end_date
         )
-
-        if already_on_garmin:
-            logger.info(
-                f"{len(already_on_garmin)} measurement(s) already present "
-                "on Garmin; skipping"
-            )
-            if not args.dry_run:
-                withings.mark_synced(already_on_garmin)
-
-        if not to_upload:
-            logger.info("Nothing new to upload to Garmin")
-        elif args.dry_run:
-            logger.info(
-                f"[dry-run] Would upload {len(to_upload)} measurement(s) "
-                "to Garmin Connect"
-            )
-        else:
-            fit_data = convert_to_fit(to_upload, height)
-            logger.info(
-                f"Uploading {len(to_upload)} measurement(s) to Garmin Connect..."
-            )
-            if not garmin.upload_file(fit_data):
-                raise GarminException("Failed to upload to Garmin Connect")
-            logger.info("Successfully uploaded to Garmin Connect")
-            withings.mark_synced(to_upload)
-
-        # Advance the cursor whenever the window was fully handled,
-        # including when there was nothing new to upload, so an
-        # already-fully-synced window doesn't get re-fetched and re-checked
-        # against Garmin on every run. A failed upload raises above, so it
-        # retries next time. Automatic-range runs only (-f runs never
-        # advance it), and a dry run must not mutate any state.
-        if not args.from_date and not args.dry_run:
-            withings.set_last_sync()
 
     logger.info("Sync completed successfully")
     return 0

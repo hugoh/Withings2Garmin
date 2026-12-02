@@ -164,10 +164,9 @@ sync(garmin=True, dry_run=True)
 ```
 
 `sync()` takes the same options as the command line and raises on Withings,
-Garmin authentication, or lock errors. As on the command line, a rejected
-upload is only logged, and is retried on the next run. Configuration comes
-from the environment variables above; `.env` files are not loaded and logging
-is left to the caller.
+Garmin (including a failed upload), or lock errors. Configuration comes from
+the environment variables above; `.env` files are not loaded and logging is
+left to the caller.
 
 ### Authentication Workflow
 

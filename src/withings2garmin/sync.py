@@ -429,7 +429,6 @@ def _sync_data_locked(args, logger):
             if not args.dry_run:
                 withings.mark_synced(already_on_garmin)
 
-        upload_ok = True
         if not to_upload:
             logger.info("Nothing new to upload to Garmin")
         elif args.dry_run:
@@ -442,21 +441,18 @@ def _sync_data_locked(args, logger):
             logger.info(
                 f"Uploading {len(to_upload)} measurement(s) to Garmin Connect..."
             )
-            upload_ok = garmin.upload_file(fit_data)
-            if upload_ok:
-                logger.info("Successfully uploaded to Garmin Connect")
-                withings.mark_synced(to_upload)
-            else:
-                logger.error("Failed to upload to Garmin Connect")
+            if not garmin.upload_file(fit_data):
+                raise GarminException("Failed to upload to Garmin Connect")
+            logger.info("Successfully uploaded to Garmin Connect")
+            withings.mark_synced(to_upload)
 
-        # Advance the cursor whenever the window was fully handled
-        # without an upload failure - including when there was nothing
-        # new to upload, so an already-fully-synced window doesn't get
-        # re-fetched and re-checked against Garmin on every run. Only a
-        # real upload failure withholds it, so that case retries next
-        # time. Automatic-range runs only (-f runs never advance it),
-        # and a dry run must not mutate any state.
-        if upload_ok and not args.from_date and not args.dry_run:
+        # Advance the cursor whenever the window was fully handled,
+        # including when there was nothing new to upload, so an
+        # already-fully-synced window doesn't get re-fetched and re-checked
+        # against Garmin on every run. A failed upload raises above, so it
+        # retries next time. Automatic-range runs only (-f runs never
+        # advance it), and a dry run must not mutate any state.
+        if not args.from_date and not args.dry_run:
             withings.set_last_sync()
 
     logger.info("Sync completed successfully")

@@ -450,9 +450,23 @@ def test_sync_data_last_sync_not_advanced_on_upload_failure():
 
         result = sync_data(_args(garmin=True))
 
-    assert result == 0
+    assert result == 1
     withings.mark_synced.assert_not_called()
     withings.set_last_sync.assert_not_called()
+
+
+def test_sync_raises_on_upload_failure():
+    with (
+        patch("withings2garmin.sync.WithingsClient") as MockWithings,
+        patch("withings2garmin.sync.GarminClient") as MockGarmin,
+    ):
+        _, garmin = _garmin_sync_mocks(
+            MockWithings, MockGarmin, [_measurement("1", weight=80.0)]
+        )
+        garmin.upload_file.return_value = False
+
+        with pytest.raises(GarminException, match="upload"):
+            sync(garmin=True)
 
 
 def test_sync_data_dry_run_does_not_upload_or_mutate_state():

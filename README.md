@@ -155,6 +155,20 @@ uv run withings2garmin --garmin -f 2024-01-01 -t 2024-01-31 \
 uv run withings2garmin --garmin --dry-run --verbose
 ```
 
+### From Python
+
+```python
+from withings2garmin.sync import sync
+
+sync(garmin=True, dry_run=True)
+```
+
+`sync()` takes the same options as the command line and raises on Withings,
+Garmin authentication, or lock errors. As on the command line, a rejected
+upload is only logged, and is retried on the next run. Configuration comes
+from the environment variables above; `.env` files are not loaded and logging
+is left to the caller.
+
 ### Authentication Workflow
 
 #### First-Time Withings Authorization

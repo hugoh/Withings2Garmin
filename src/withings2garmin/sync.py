@@ -301,19 +301,41 @@ def save_measurements_json(measurements: list[dict], filename: str):
     )
 
 
-def sync_data(args):
-    """Main sync function.
+def sync(
+    *,
+    from_date: str | None = None,
+    to_date: str | None = None,
+    garmin: bool = False,
+    dry_run: bool = False,
+    force: bool = False,
+    output_json: str | None = None,
+    output_fit: str | None = None,
+) -> None:
+    """Run a sync from Python, raising on errors.
 
-    Wrapped in a file lock so two concurrent invocations (e.g. an
+    Credentials and paths come from the same environment variables as the
+    command line; no .env file is loaded and logging is left to the caller.
+    Dates are YYYY-MM-DD.
+    """
+    _sync_with_lock(argparse.Namespace(**locals()))
+
+
+def _sync_with_lock(args):
+    """Wrapped in a file lock so two concurrent invocations (e.g. an
     overlapping cron run) can't race on last_sync/tokens state - one waits
     up to 5s for the other to finish, then gives up rather than proceeding
     unsafely.
     """
+    with FileLock(str(paths.sync_lock_file()), timeout=5):
+        return _sync_data_locked(args, logging.getLogger(__name__))
+
+
+def sync_data(args):
+    """Run a sync for the command line, turning errors into an exit status."""
     logger = logging.getLogger(__name__)
 
     try:
-        with FileLock(str(paths.sync_lock_file()), timeout=5):
-            return _sync_data_locked(args, logger)
+        return _sync_with_lock(args)
     except Timeout:
         logger.error("Another sync is already running; aborting")
         return 1

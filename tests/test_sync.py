@@ -17,6 +17,7 @@ from withings2garmin.sync import (
     load_env_file,
     main,
     save_measurements_json,
+    sync,
     sync_data,
 )
 from withings2garmin.withings_client import WithingsException
@@ -568,3 +569,41 @@ def test_sync_data_unexpected_exception_returns_1():
         result = sync_data(_args())
 
     assert result == 1
+
+
+def test_sync_runs_without_command_line_arguments():
+    with (
+        patch("withings2garmin.sync.WithingsClient") as MockWithings,
+        patch("withings2garmin.sync.GarminClient") as MockGarmin,
+    ):
+        measurements = [_measurement("1", weight=80.0)]
+        withings, garmin = _garmin_sync_mocks(MockWithings, MockGarmin, measurements)
+
+        sync(garmin=True)
+
+    garmin.upload_file.assert_called_once()
+    withings.set_last_sync.assert_called_once()
+
+
+def test_sync_dry_run_does_not_upload():
+    with (
+        patch("withings2garmin.sync.WithingsClient") as MockWithings,
+        patch("withings2garmin.sync.GarminClient") as MockGarmin,
+    ):
+        _, garmin = _garmin_sync_mocks(
+            MockWithings, MockGarmin, [_measurement("1", weight=80.0)]
+        )
+
+        sync(garmin=True, dry_run=True)
+
+    garmin.upload_file.assert_not_called()
+
+
+def test_sync_raises_instead_of_returning_a_status():
+    with (
+        patch(
+            "withings2garmin.sync.WithingsClient", side_effect=WithingsException("x")
+        ),
+        pytest.raises(WithingsException),
+    ):
+        sync()

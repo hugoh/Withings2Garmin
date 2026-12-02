@@ -1,0 +1,64 @@
+name: ci
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-caller-${{ github.event.pull_request.number || github.ref }}
+  # Cancel superseded PR runs; never cancel a push-to-master run mid-release.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+jobs:
+  hk:
+    uses: hugoh/gh-workflows/.github/workflows/hk.yml@7ee65724fff02bdd5be29944405ec80b8bd884f8 # v1.42.0
+    permissions:
+      contents: read
+      packages: read
+      statuses: write
+
+  # The single required status check, and all that release waits on.
+  ci-gate:
+    if: always()
+    needs: [hk]
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - uses: re-actors/alls-green@b5b5b37504aa4183270bd3d855c52a67f212be35 # v1.3.0
+        with:
+          jobs: ${{ toJSON(needs) }}
+
+  release:
+    needs: ci-gate
+    if: github.event_name == 'push'
+    uses: hugoh/gh-workflows/.github/workflows/release.yml@7ee65724fff02bdd5be29944405ec80b8bd884f8 # v1.42.0
+    permissions:
+      contents: write
+
+  # Stays in this workflow: PyPI trusted publishing doesn't work from a reusable one.
+  publish-pypi:
+    needs: release
+    if: needs.release.outputs.tag != ''
+    timeout-minutes: 5
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ needs.release.outputs.tag }}
+
+      - uses: hugoh/gh-workflows/setup@7ee65724fff02bdd5be29944405ec80b8bd884f8 # v1.42.0
+
+      - name: Build package
+        run: uv build
+
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3

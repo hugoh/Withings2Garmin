@@ -13,7 +13,7 @@ concurrency:
 
 jobs:
   release:
-    uses: hugoh/gh-workflows/.github/workflows/release.yml@8d17bc6b4d7edc0bbec893e0466eb0ba60728721 # v1.40.27
+    uses: hugoh/gh-workflows/.github/workflows/release.yml@7ee65724fff02bdd5be29944405ec80b8bd884f8 # v1.42.0
     permissions:
       contents: write
 
@@ -32,7 +32,7 @@ jobs:
           fetch-depth: 0
           ref: ${{ needs.release.outputs.tag }}
 
-      - uses: hugoh/gh-workflows/setup@8d17bc6b4d7edc0bbec893e0466eb0ba60728721 # v1.40.27
+      - uses: hugoh/gh-workflows/setup@7ee65724fff02bdd5be29944405ec80b8bd884f8 # v1.42.0
 
       - name: Build package
         run: uv build

@@ -1,6 +1,6 @@
 [tools]
 uv = "0.13.14"
-hk = "2.15.0"
+hk = "2.16.0"
 biome = "2.6.10"
 jactionlint = "2.7.1"
 pinact = "5.0.2"

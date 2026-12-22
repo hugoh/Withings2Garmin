@@ -88,3 +88,7 @@ target-version = "py312"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "SIM"]
+
+[tool.uv]
+# Skip versions published in the last 7 days, indirect dependencies included.
+exclude-newer = "7 days"

@@ -22,6 +22,7 @@ logger = logging.getLogger(__name__)
 AUTHORIZE_URL = "https://account.withings.com/oauth2_user/authorize2"
 TOKEN_URL = "https://wbsapi.withings.net/v2/oauth2"
 MEASURE_URL = "https://wbsapi.withings.net/measure"
+REQUEST_TIMEOUT_SECONDS = 30
 
 # Shared Withings developer-app credentials, used whenever
 # WITHINGS_CLIENT_ID/WITHINGS_CLIENT_SECRET aren't set via env/.env - lets
@@ -166,7 +167,9 @@ class WithingsClient:
             "redirect_uri": self.callback_url,
         }
 
-        response = requests.post(TOKEN_URL, data=params)
+        response = requests.post(
+            TOKEN_URL, data=params, timeout=REQUEST_TIMEOUT_SECONDS
+        )
         data = response.json()
 
         if data.get("status") != 0:
@@ -197,7 +200,9 @@ class WithingsClient:
             "refresh_token": self.tokens["refresh_token"],
         }
 
-        response = requests.post(TOKEN_URL, data=params)
+        response = requests.post(
+            TOKEN_URL, data=params, timeout=REQUEST_TIMEOUT_SECONDS
+        )
         data = response.json()
 
         if data.get("status") == 0:
@@ -220,6 +225,7 @@ class WithingsClient:
             # exception messages and debug logs.
             headers={"Authorization": f"Bearer {self.tokens['access_token']}"},
             data={"action": "getmeas", **params},
+            timeout=REQUEST_TIMEOUT_SECONDS,
         )
         return response.json()
 

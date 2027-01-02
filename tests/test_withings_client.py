@@ -408,3 +408,17 @@ def test_getmeas_sends_access_token_in_header_not_url(fetch):
     assert request.headers["Authorization"] == "Bearer new-access"
     assert "action=getmeas" in request.body
     assert "new-access" not in request.body
+
+
+def test_every_request_has_a_timeout():
+    client = _client_with_tokens({"access_token": "a", "refresh_token": "r"})
+    client.tokens["auth_code"] = "the-code"
+    tokens = {"access_token": "b", "refresh_token": "r"}
+
+    with _sent_requests(tokens, tokens, {"measuregrps": []}) as send:
+        client._get_access_token()
+        client._refresh_access_token()
+        client.get_height()
+
+    assert send.call_count == 3
+    assert all(call.kwargs["timeout"] for call in send.call_args_list)

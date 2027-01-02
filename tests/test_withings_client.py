@@ -298,8 +298,11 @@ def test_get_height_returns_latest_value():
 def test_get_last_sync_and_set_last_sync():
     client = _client_with_tokens({"access_token": "a", "refresh_token": "r"})
 
-    client.set_last_sync()
-    assert client.get_last_sync() == client.tokens["last_sync"]
+    client.set_last_sync(1704067200)
+
+    assert client.get_last_sync() == 1704067200
+    with open(client.tokens_file) as f:
+        assert json.load(f)["last_sync"] == 1704067200
 
 
 def test_get_measurements_retries_on_connection_error_then_succeeds():
@@ -469,3 +472,29 @@ def test_pagination_raises_when_offset_does_not_advance():
         pytest.raises(WithingsException, match="offset"),
     ):
         client.get_measurements(datetime(2024, 1, 1), datetime(2024, 1, 2))
+
+
+def test_get_measurements_updated_since_filters_by_update_time():
+    client = _client_with_tokens({"access_token": "a", "refresh_token": "r"})
+    since = datetime(2024, 3, 1)
+
+    # A measurement can reach Withings between two pages: only the first page's
+    # time is safe to resume from.
+    with _sent_requests(
+        {
+            "updatetime": "1710000000",
+            "measuregrps": [_weight_group(1)],
+            "more": 1,
+            "offset": 7,
+        },
+        {"updatetime": "1710000005", "measuregrps": [_weight_group(2)]},
+    ) as send:
+        measurements, updated_at = client.get_measurements_updated_since(since)
+
+    assert [m["grpid"] for m in measurements] == ["1", "2"]
+    assert updated_at == 1710000000
+    body = send.call_args_list[0].args[0].body
+    assert f"lastupdate={int(since.timestamp())}" in body
+    # Withings documents these as incompatible with lastupdate.
+    assert "startdate" not in body
+    assert "enddate" not in body

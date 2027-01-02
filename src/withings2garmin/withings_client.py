@@ -233,12 +233,20 @@ class WithingsClient:
             raise WithingsException(f"Measurements request failed: {data}")
         return data.get("body", {})
 
-    def _get_measure_groups(self, **filters: int) -> list[dict]:
-        """Get the raw measurement groups matching the filters, from all pages."""
+    def _get_measure_groups(self, **filters: int) -> tuple[list[dict], int]:
+        """Get the raw measurement groups matching the filters, from all pages.
+
+        Also returns the Withings server time of the first page, from which a
+        later sync can resume without missing what arrives in between.
+        """
         params = {"category": 1, **filters}  # Real measurements, not user goals
         groups = []
+        started_at = int(time.time())
+        updated_at = None
         while True:
             body = self._post_getmeas(params)
+            if updated_at is None:
+                updated_at = int(body.get("updatetime", started_at))
             groups.extend(body.get("measuregrps", []))
             if not body.get("more"):
                 break
@@ -250,18 +258,27 @@ class WithingsClient:
             params["offset"] = offset
 
         logger.debug(f"Retrieved {len(groups)} measurement groups")
-        return groups
+        return groups, updated_at
 
     def get_measurements(self, start_date: datetime, end_date: datetime) -> list[dict]:
         """Get the measurements taken between two dates."""
-        groups = self._get_measure_groups(
+        groups, _ = self._get_measure_groups(
             startdate=int(start_date.timestamp()), enddate=int(end_date.timestamp())
         )
         return self._process_measurements(groups)
 
+    def get_measurements_updated_since(self, since: datetime) -> tuple[list[dict], int]:
+        """Get the measurements that reached Withings, or changed, since a date.
+
+        They can have been taken long before: a device may upload late. Also
+        returns the timestamp to resume from next time.
+        """
+        groups, updated_at = self._get_measure_groups(lastupdate=int(since.timestamp()))
+        return self._process_measurements(groups), updated_at
+
     def get_height(self) -> float | None:
         """Get user's height."""
-        measurements = self._get_measure_groups(meastype=4)
+        measurements, _ = self._get_measure_groups(meastype=4)
         if not measurements:
             return None
 
@@ -359,8 +376,8 @@ class WithingsClient:
             "last_sync", int(time.time()) - 86400
         )  # Default to 24h ago
 
-    def set_last_sync(self):
-        """Set last sync timestamp to now."""
-        self.tokens["last_sync"] = int(time.time())
+    def set_last_sync(self, timestamp: int):
+        """Set last sync timestamp."""
+        self.tokens["last_sync"] = timestamp
         self._save_tokens()
         logger.debug("Updated last sync timestamp")

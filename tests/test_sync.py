@@ -287,7 +287,10 @@ def test_sync_data_acquires_lock_at_expected_path_and_timeout(tmp_path):
         ),
     ):
         MockWithings.return_value.get_last_sync.return_value = 0
-        MockWithings.return_value.get_measurements.return_value = []
+        MockWithings.return_value.get_measurements_updated_since.return_value = (
+            [],
+            FETCHED_AT,
+        )
 
         sync_data(_args())
 
@@ -333,7 +336,7 @@ def test_sync_data_no_measurements_returns_none():
     with patch("withings2garmin.sync.WithingsClient") as MockWithings:
         instance = MockWithings.return_value
         instance.get_last_sync.return_value = 0
-        instance.get_measurements.return_value = []
+        instance.get_measurements_updated_since.return_value = ([], FETCHED_AT)
 
         result = sync_data(_args())
 
@@ -348,11 +351,15 @@ def _measurement(grpid, **data):
     }
 
 
+FETCHED_AT = 1704200000
+
+
 def _garmin_sync_mocks(MockWithings, MockGarmin, measurements):
     """Common setup: nothing locally tracked, nothing already on Garmin."""
     withings = MockWithings.return_value
     withings.get_last_sync.return_value = 0
     withings.get_measurements.return_value = measurements
+    withings.get_measurements_updated_since.return_value = (measurements, FETCHED_AT)
     withings.get_height.return_value = 1.8
     withings.filter_unsynced.return_value = measurements
 
@@ -377,7 +384,7 @@ def test_sync_data_success_uploads_to_garmin():
     assert result == 0
     garmin.upload_file.assert_called_once()
     withings.mark_synced.assert_called_once_with(measurements)
-    withings.set_last_sync.assert_called_once()
+    withings.set_last_sync.assert_called_once_with(FETCHED_AT)
 
 
 def test_sync_data_skips_already_locally_synced_measurements():
@@ -397,7 +404,7 @@ def test_sync_data_skips_already_locally_synced_measurements():
     garmin.get_existing_weight_timestamps.assert_not_called()
     garmin.upload_file.assert_not_called()
     withings.mark_synced.assert_not_called()
-    withings.set_last_sync.assert_called_once()
+    withings.set_last_sync.assert_called_once_with(FETCHED_AT)
 
 
 def test_sync_data_skips_measurements_already_on_garmin():
@@ -416,7 +423,7 @@ def test_sync_data_skips_measurements_already_on_garmin():
     assert result == 0
     garmin.upload_file.assert_not_called()
     withings.mark_synced.assert_called_once_with(measurements)
-    withings.set_last_sync.assert_called_once()
+    withings.set_last_sync.assert_called_once_with(FETCHED_AT)
 
 
 def test_sync_data_partial_sync_uploads_only_new_measurements():
@@ -519,7 +526,7 @@ def test_sync_data_force_bypasses_dedup_but_still_marks_synced():
     garmin.get_existing_weight_timestamps.assert_not_called()
     garmin.upload_file.assert_called_once()
     withings.mark_synced.assert_called_once_with(measurements)
-    withings.set_last_sync.assert_called_once()
+    withings.set_last_sync.assert_called_once_with(FETCHED_AT)
 
 
 def test_sync_data_reuses_height_already_in_measurements():
@@ -528,12 +535,15 @@ def test_sync_data_reuses_height_already_in_measurements():
     with patch("withings2garmin.sync.WithingsClient") as MockWithings:
         withings = MockWithings.return_value
         withings.get_last_sync.return_value = 0
-        withings.get_measurements.return_value = [
-            {
-                "timestamp": datetime(2024, 1, 1),
-                "measurements": {"weight": 80.0, "height": 1.8},
-            }
-        ]
+        withings.get_measurements_updated_since.return_value = (
+            [
+                {
+                    "timestamp": datetime(2024, 1, 1),
+                    "measurements": {"weight": 80.0, "height": 1.8},
+                }
+            ],
+            FETCHED_AT,
+        )
 
         sync_data(_args())
 
@@ -546,9 +556,10 @@ def test_sync_data_get_height_failure_does_not_abort_sync():
     with patch("withings2garmin.sync.WithingsClient") as MockWithings:
         withings = MockWithings.return_value
         withings.get_last_sync.return_value = 0
-        withings.get_measurements.return_value = [
-            {"timestamp": datetime(2024, 1, 1), "measurements": {"weight": 80.0}}
-        ]
+        withings.get_measurements_updated_since.return_value = (
+            [{"timestamp": datetime(2024, 1, 1), "measurements": {"weight": 80.0}}],
+            FETCHED_AT,
+        )
         withings.get_height.side_effect = WithingsException("api error")
 
         result = sync_data(_args())
@@ -596,7 +607,7 @@ def test_sync_runs_without_command_line_arguments():
         sync(garmin=True)
 
     garmin.upload_file.assert_called_once()
-    withings.set_last_sync.assert_called_once()
+    withings.set_last_sync.assert_called_once_with(FETCHED_AT)
 
 
 def test_sync_dry_run_does_not_upload():
@@ -637,3 +648,58 @@ def test_sync_to_a_given_date_does_not_advance_last_sync(window):
 
     garmin.upload_file.assert_called_once()
     withings.set_last_sync.assert_not_called()
+
+
+def test_sync_finds_measurements_that_reached_withings_late():
+    # An offline scale uploads later: the reading predates the last sync.
+    last_sync = datetime(2024, 3, 1)
+    with (
+        patch("withings2garmin.sync.WithingsClient") as MockWithings,
+        patch("withings2garmin.sync.GarminClient") as MockGarmin,
+    ):
+        late = _measurement("1", weight=80.0)
+        withings, garmin = _garmin_sync_mocks(MockWithings, MockGarmin, [late])
+        withings.get_last_sync.return_value = int(last_sync.timestamp())
+
+        sync(garmin=True)
+
+    withings.get_measurements_updated_since.assert_called_once_with(last_sync)
+    withings.mark_synced.assert_called_once_with([late])
+    # The duplicate check has to reach back to the late measurement too.
+    for check in (
+        garmin.get_existing_weight_timestamps,
+        garmin.get_existing_blood_pressure_timestamps,
+    ):
+        assert check.call_args.args[0] == late["timestamp"]
+
+
+def test_sync_from_last_sync_to_a_given_date_ignores_later_measurements():
+    with (
+        patch("withings2garmin.sync.WithingsClient") as MockWithings,
+        patch("withings2garmin.sync.GarminClient") as MockGarmin,
+    ):
+        before = _measurement("1", weight=80.0)
+        after = {**_measurement("2", weight=81.0), "timestamp": datetime(2024, 1, 3)}
+        withings, _ = _garmin_sync_mocks(MockWithings, MockGarmin, [before, after])
+        withings.filter_unsynced.side_effect = lambda measurements: measurements
+
+        sync(garmin=True, to_date="2024-01-02")
+
+    withings.mark_synced.assert_called_once_with([before])
+
+
+def test_sync_from_a_given_date_uses_measurement_dates():
+    with (
+        patch("withings2garmin.sync.WithingsClient") as MockWithings,
+        patch("withings2garmin.sync.GarminClient") as MockGarmin,
+    ):
+        withings, _ = _garmin_sync_mocks(
+            MockWithings, MockGarmin, [_measurement("1", weight=80.0)]
+        )
+
+        sync(garmin=True, from_date="2024-01-01", to_date="2024-01-02")
+
+    withings.get_measurements.assert_called_once_with(
+        datetime(2024, 1, 1), datetime(2024, 1, 2)
+    )
+    withings.get_measurements_updated_since.assert_not_called()

@@ -83,7 +83,7 @@ Edit `.env` with your credentials:
 ```bash
 # Garmin Connect Configuration (required)
 GARMIN_USERNAME=your_garmin_username
-GARMIN_PASSWORD=your_garmin_password
+GARMIN_PASSWORD=<your Garmin password>
 
 # Withings API Configuration (optional - see below)
 WITHINGS_CLIENT_ID=your_withings_client_id

@@ -218,6 +218,7 @@ class WithingsClient:
         else:
             logger.warning(f"Token refresh failed: {data}")
 
+    @_retry_on_transient_network_errors
     def _post_getmeas(self, params: dict) -> dict:
         response = requests.post(
             MEASURE_URL,
@@ -227,41 +228,40 @@ class WithingsClient:
             data={"action": "getmeas", **params},
             timeout=REQUEST_TIMEOUT_SECONDS,
         )
-        return response.json()
-
-    @_retry_on_transient_network_errors
-    def get_measurements(self, start_date: datetime, end_date: datetime) -> list[dict]:
-        """Get measurements from Withings API."""
-        params = {
-            "category": 1,  # All measurements
-            "startdate": int(start_date.timestamp()),
-            "enddate": int(end_date.timestamp()),
-        }
-
-        data = self._post_getmeas(params)
-
+        data = response.json()
         if data.get("status") != 0:
             raise WithingsException(f"Measurements request failed: {data}")
+        return data.get("body", {})
 
-        measurements = data.get("body", {}).get("measuregrps", [])
-        logger.debug(f"Retrieved {len(measurements)} measurement groups")
+    def _get_measure_groups(self, **filters: int) -> list[dict]:
+        """Get the raw measurement groups matching the filters, from all pages."""
+        params = {"category": 1, **filters}  # Real measurements, not user goals
+        groups = []
+        while True:
+            body = self._post_getmeas(params)
+            groups.extend(body.get("measuregrps", []))
+            if not body.get("more"):
+                break
+            offset = body.get("offset")
+            if not offset or offset == params.get("offset"):
+                raise WithingsException(
+                    f"Measurements pagination stuck at offset {offset}"
+                )
+            params["offset"] = offset
 
-        return self._process_measurements(measurements)
+        logger.debug(f"Retrieved {len(groups)} measurement groups")
+        return groups
 
-    @_retry_on_transient_network_errors
+    def get_measurements(self, start_date: datetime, end_date: datetime) -> list[dict]:
+        """Get the measurements taken between two dates."""
+        groups = self._get_measure_groups(
+            startdate=int(start_date.timestamp()), enddate=int(end_date.timestamp())
+        )
+        return self._process_measurements(groups)
+
     def get_height(self) -> float | None:
         """Get user's height."""
-        params = {
-            "meastype": 4,  # Height type
-            "category": 1,
-        }
-
-        data = self._post_getmeas(params)
-
-        if data.get("status") != 0:
-            raise WithingsException(f"Height request failed: {data}")
-
-        measurements = data.get("body", {}).get("measuregrps", [])
+        measurements = self._get_measure_groups(meastype=4)
         if not measurements:
             return None
 

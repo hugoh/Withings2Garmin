@@ -422,3 +422,50 @@ def test_every_request_has_a_timeout():
 
     assert send.call_count == 3
     assert all(call.kwargs["timeout"] for call in send.call_args_list)
+
+
+def _weight_group(grpid):
+    return {
+        "grpid": grpid,
+        "date": int(datetime(2024, 1, 1).timestamp()),
+        "measures": [{"type": 1, "value": 80, "unit": 0}],
+    }
+
+
+def test_get_measurements_follows_pagination():
+    client = _client_with_tokens({"access_token": "a", "refresh_token": "r"})
+
+    with _sent_requests(
+        {"measuregrps": [_weight_group(1)], "more": 1, "offset": 7},
+        {"measuregrps": [_weight_group(2)], "more": 0, "offset": 0},
+    ) as send:
+        result = client.get_measurements(datetime(2024, 1, 1), datetime(2024, 1, 2))
+
+    assert [m["grpid"] for m in result] == ["1", "2"]
+    first, second = (call.args[0].body for call in send.call_args_list)
+    assert "offset" not in first
+    assert second == f"{first}&offset=7"
+
+
+def test_get_height_follows_pagination():
+    client = _client_with_tokens({"access_token": "a", "refresh_token": "r"})
+    height = {
+        "date": int(datetime(2024, 1, 1).timestamp()),
+        "measures": [{"type": 4, "value": 180, "unit": -2}],
+    }
+
+    with _sent_requests(
+        {"measuregrps": [], "more": 1, "offset": 7}, {"measuregrps": [height]}
+    ):
+        assert client.get_height() == pytest.approx(1.80)
+
+
+def test_pagination_raises_when_offset_does_not_advance():
+    client = _client_with_tokens({"access_token": "a", "refresh_token": "r"})
+    stuck = {"measuregrps": [_weight_group(1)], "more": 1, "offset": 7}
+
+    with (
+        _sent_requests(stuck, stuck),
+        pytest.raises(WithingsException, match="offset"),
+    ):
+        client.get_measurements(datetime(2024, 1, 1), datetime(2024, 1, 2))

@@ -409,9 +409,10 @@ def _upload_to_garmin(
     # including when there was nothing new to upload, so an
     # already-fully-synced window doesn't get re-fetched and re-checked
     # against Garmin on every run. A failed upload raises above, so it
-    # retries next time. Automatic-range runs only (-f runs never
-    # advance it), and a dry run must not mutate any state.
-    if not args.from_date and not args.dry_run:
+    # retries next time. Automatic-range runs only (a -f or -t run may
+    # leave measurements outside its window unhandled), and a dry run
+    # must not mutate any state.
+    if not args.from_date and not args.to_date and not args.dry_run:
         withings.set_last_sync()
 
 

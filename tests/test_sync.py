@@ -621,3 +621,19 @@ def test_sync_raises_instead_of_returning_a_status():
         pytest.raises(WithingsException),
     ):
         sync()
+
+
+@pytest.mark.parametrize("window", [{"from_date": "2024-01-01"}, {}])
+def test_sync_to_a_given_date_does_not_advance_last_sync(window):
+    with (
+        patch("withings2garmin.sync.WithingsClient") as MockWithings,
+        patch("withings2garmin.sync.GarminClient") as MockGarmin,
+    ):
+        withings, garmin = _garmin_sync_mocks(
+            MockWithings, MockGarmin, [_measurement("1", weight=80.0)]
+        )
+
+        sync(garmin=True, to_date="2024-01-02", **window)
+
+    garmin.upload_file.assert_called_once()
+    withings.set_last_sync.assert_not_called()

@@ -179,6 +179,14 @@ def show_paths() -> int:
     return 0
 
 
+def _has_weight(data: dict) -> bool:
+    return "weight" in data
+
+
+def _has_blood_pressure(data: dict) -> bool:
+    return "systolic_bp" in data and "diastolic_bp" in data
+
+
 def convert_to_fit(measurements: list[dict], height: float | None = None) -> bytes:
     """Convert measurements to FIT file format."""
     encoder = FitEncoder()
@@ -192,7 +200,7 @@ def convert_to_fit(measurements: list[dict], height: float | None = None) -> byt
         encoder.write_device_info(timestamp)
 
         # Write weight data if available
-        if "weight" in data:
+        if _has_weight(data):
             bmi = None
             if height:
                 # BMI = weight (kg) / height (m)^2. Credit: eitanbehar's fork
@@ -212,7 +220,7 @@ def convert_to_fit(measurements: list[dict], height: float | None = None) -> byt
             )
 
         # Write blood pressure data if available
-        if "systolic_bp" in data and "diastolic_bp" in data:
+        if _has_blood_pressure(data):
             encoder.write_blood_pressure(
                 timestamp=timestamp,
                 systolic=int(data["systolic_bp"]),
@@ -254,7 +262,8 @@ def _classify_for_garmin_upload(
     already_on_garmin: determined to already exist on Garmin (locally
     tracked, or found via a live existence check) - not re-uploaded, but
     still worth recording locally so future runs skip the live check too.
-    to_upload: measurements that should actually be uploaded.
+    to_upload: measurements that should actually be uploaded, without the
+    weight or blood pressure that Garmin already has.
     """
     if force:
         return [], list(measurements)
@@ -272,16 +281,17 @@ def _classify_for_garmin_upload(
     to_upload = []
     for m in candidates:
         data = m["measurements"]
-        is_dup_weight = "weight" in data and m["timestamp"] in existing_weight_ts
-        is_dup_bp = (
-            "systolic_bp" in data
-            and "diastolic_bp" in data
-            and m["timestamp"] in existing_bp_ts
-        )
-        if is_dup_weight or is_dup_bp:
+        on_garmin = set()
+        if _has_weight(data) and m["timestamp"] in existing_weight_ts:
+            on_garmin.add("weight")
+        if _has_blood_pressure(data) and m["timestamp"] in existing_bp_ts:
+            on_garmin.update(("systolic_bp", "diastolic_bp"))
+
+        missing = {k: v for k, v in data.items() if k not in on_garmin}
+        if on_garmin and not (_has_weight(missing) or _has_blood_pressure(missing)):
             already_on_garmin.append(m)
         else:
-            to_upload.append(m)
+            to_upload.append({**m, "measurements": missing})
 
     return already_on_garmin, to_upload
 

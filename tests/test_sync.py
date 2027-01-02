@@ -703,3 +703,56 @@ def test_sync_from_a_given_date_uses_measurement_dates():
         datetime(2024, 1, 1), datetime(2024, 1, 2)
     )
     withings.get_measurements_updated_since.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("on_garmin", "uploaded", "not_uploaded"),
+    [
+        ("weight", "blood_pressure_mesgs", "weight_scale_mesgs"),
+        ("blood_pressure", "weight_scale_mesgs", "blood_pressure_mesgs"),
+    ],
+)
+def test_sync_uploads_only_the_half_missing_from_garmin(
+    on_garmin, uploaded, not_uploaded
+):
+    with (
+        patch("withings2garmin.sync.WithingsClient") as MockWithings,
+        patch("withings2garmin.sync.GarminClient") as MockGarmin,
+    ):
+        both = _measurement("1", weight=80.0, systolic_bp=120, diastolic_bp=80)
+        withings, garmin = _garmin_sync_mocks(MockWithings, MockGarmin, [both])
+        getattr(garmin, f"get_existing_{on_garmin}_timestamps").return_value = {
+            both["timestamp"]
+        }
+
+        sync(garmin=True)
+
+    messages = _decode(garmin.upload_file.call_args.args[0])
+    assert len(messages[uploaded]) == 1
+    assert not_uploaded not in messages
+    assert [m["grpid"] for m in withings.mark_synced.call_args.args[0]] == ["1"]
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"weight": 80.0, "systolic_bp": 120, "diastolic_bp": 80},
+        {"weight": 80.0, "systolic_bp": 120},
+    ],
+    ids=["both", "incomplete blood pressure"],
+)
+def test_sync_skips_a_group_with_nothing_missing_from_garmin(data):
+    with (
+        patch("withings2garmin.sync.WithingsClient") as MockWithings,
+        patch("withings2garmin.sync.GarminClient") as MockGarmin,
+    ):
+        group = _measurement("1", **data)
+        withings, garmin = _garmin_sync_mocks(MockWithings, MockGarmin, [group])
+        existing = {group["timestamp"]}
+        garmin.get_existing_weight_timestamps.return_value = existing
+        garmin.get_existing_blood_pressure_timestamps.return_value = existing
+
+        sync(garmin=True)
+
+    garmin.upload_file.assert_not_called()
+    withings.mark_synced.assert_called_once_with([group])

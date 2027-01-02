@@ -179,6 +179,14 @@ def show_paths() -> int:
     return 0
 
 
+def _has_weight(data: dict) -> bool:
+    return "weight" in data
+
+
+def _has_blood_pressure(data: dict) -> bool:
+    return "systolic_bp" in data and "diastolic_bp" in data
+
+
 def convert_to_fit(measurements: list[dict], height: float | None = None) -> bytes:
     """Convert measurements to FIT file format."""
     encoder = FitEncoder()
@@ -192,7 +200,7 @@ def convert_to_fit(measurements: list[dict], height: float | None = None) -> byt
         encoder.write_device_info(timestamp)
 
         # Write weight data if available
-        if "weight" in data:
+        if _has_weight(data):
             bmi = None
             if height:
                 # BMI = weight (kg) / height (m)^2. Credit: eitanbehar's fork
@@ -212,7 +220,7 @@ def convert_to_fit(measurements: list[dict], height: float | None = None) -> byt
             )
 
         # Write blood pressure data if available
-        if "systolic_bp" in data and "diastolic_bp" in data:
+        if _has_blood_pressure(data):
             encoder.write_blood_pressure(
                 timestamp=timestamp,
                 systolic=int(data["systolic_bp"]),
@@ -254,7 +262,8 @@ def _classify_for_garmin_upload(
     already_on_garmin: determined to already exist on Garmin (locally
     tracked, or found via a live existence check) - not re-uploaded, but
     still worth recording locally so future runs skip the live check too.
-    to_upload: measurements that should actually be uploaded.
+    to_upload: measurements that should actually be uploaded, without the
+    weight or blood pressure that Garmin already has.
     """
     if force:
         return [], list(measurements)
@@ -263,6 +272,8 @@ def _classify_for_garmin_upload(
     if not candidates:
         return [], []
 
+    # A measurement that reached Withings late can predate the window.
+    start_date = min(start_date, *(m["timestamp"] for m in candidates))
     existing_weight_ts = garmin.get_existing_weight_timestamps(start_date, end_date)
     existing_bp_ts = garmin.get_existing_blood_pressure_timestamps(start_date, end_date)
 
@@ -270,16 +281,17 @@ def _classify_for_garmin_upload(
     to_upload = []
     for m in candidates:
         data = m["measurements"]
-        is_dup_weight = "weight" in data and m["timestamp"] in existing_weight_ts
-        is_dup_bp = (
-            "systolic_bp" in data
-            and "diastolic_bp" in data
-            and m["timestamp"] in existing_bp_ts
-        )
-        if is_dup_weight or is_dup_bp:
+        on_garmin = set()
+        if _has_weight(data) and m["timestamp"] in existing_weight_ts:
+            on_garmin.add("weight")
+        if _has_blood_pressure(data) and m["timestamp"] in existing_bp_ts:
+            on_garmin.update(("systolic_bp", "diastolic_bp"))
+
+        missing = {k: v for k, v in data.items() if k not in on_garmin}
+        if on_garmin and not (_has_weight(missing) or _has_blood_pressure(missing)):
             already_on_garmin.append(m)
         else:
-            to_upload.append(m)
+            to_upload.append({**m, "measurements": missing})
 
     return already_on_garmin, to_upload
 
@@ -375,8 +387,12 @@ def _upload_to_garmin(
     height: float | None,
     start_date: datetime,
     end_date: datetime,
+    next_sync: int | None,
 ) -> None:
-    """Upload whatever Garmin doesn't have yet, and record the progress."""
+    """Upload whatever Garmin doesn't have yet, and record the progress.
+
+    next_sync: where the next automatic run resumes, None to leave it as is.
+    """
     logger = logging.getLogger(__name__)
 
     already_on_garmin, to_upload = _classify_for_garmin_upload(
@@ -409,10 +425,26 @@ def _upload_to_garmin(
     # including when there was nothing new to upload, so an
     # already-fully-synced window doesn't get re-fetched and re-checked
     # against Garmin on every run. A failed upload raises above, so it
-    # retries next time. Automatic-range runs only (-f runs never
-    # advance it), and a dry run must not mutate any state.
-    if not args.from_date and not args.dry_run:
-        withings.set_last_sync()
+    # retries next time. A dry run must not mutate any state.
+    if next_sync is not None and not args.dry_run:
+        withings.set_last_sync(next_sync)
+
+
+def _fetch_measurements(
+    args, withings: WithingsClient, start_date: datetime, end_date: datetime
+) -> tuple[list[dict], int | None]:
+    """The measurements to sync, and where the next automatic run resumes.
+
+    The latter is None for a -f or -t run, which may leave measurements
+    outside its window unhandled.
+    """
+    if args.from_date:
+        return withings.get_measurements(start_date, end_date), None
+
+    measurements, next_sync = withings.get_measurements_updated_since(start_date)
+    if args.to_date:
+        return [m for m in measurements if m["timestamp"] <= end_date], None
+    return measurements, next_sync
 
 
 def _sync_data_locked(args, logger):
@@ -431,7 +463,7 @@ def _sync_data_locked(args, logger):
     logger.info(f"Syncing data from {start_date.date()} to {end_date.date()}")
 
     # Get measurements
-    measurements = withings.get_measurements(start_date, end_date)
+    measurements, next_sync = _fetch_measurements(args, withings, start_date, end_date)
 
     if not measurements:
         logger.info("No measurements found for the specified period")
@@ -470,7 +502,14 @@ def _sync_data_locked(args, logger):
     if args.garmin:
         assert garmin is not None  # constructed above whenever args.garmin
         _upload_to_garmin(
-            args, withings, garmin, measurements, height, start_date, end_date
+            args,
+            withings,
+            garmin,
+            measurements,
+            height,
+            start_date,
+            end_date,
+            next_sync,
         )
 
     logger.info("Sync completed successfully")

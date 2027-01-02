@@ -197,10 +197,12 @@ on first login; the session is then saved locally for future runs.
 
 ## Sync Safety
 
-By default (no `-f`), each run only fetches data since the last successful
-sync, tracked in the Withings tokens file — a fresh install with no prior
-sync defaults to the last 24 hours, not full history (pass `-f` explicitly
-to backfill further back).
+By default (no `-f`), each run fetches what was added or changed on Withings
+since the last successful sync, tracked in the Withings tokens file. This
+includes older measurements that a device uploaded late. A fresh install with
+no prior sync defaults to the last 24 hours, not full history (pass `-f`
+explicitly to backfill further back). Runs with `-f` or `-t` don't change where
+the next default run starts.
 
 Within whatever range gets fetched, two independent checks keep a Garmin
 upload from creating duplicates:

@@ -298,8 +298,11 @@ def test_get_height_returns_latest_value():
 def test_get_last_sync_and_set_last_sync():
     client = _client_with_tokens({"access_token": "a", "refresh_token": "r"})
 
-    client.set_last_sync()
-    assert client.get_last_sync() == client.tokens["last_sync"]
+    client.set_last_sync(1704067200)
+
+    assert client.get_last_sync() == 1704067200
+    with open(client.tokens_file) as f:
+        assert json.load(f)["last_sync"] == 1704067200
 
 
 def test_get_measurements_retries_on_connection_error_then_succeeds():
@@ -350,3 +353,148 @@ def test_get_measurements_does_not_retry_on_withings_status_error():
 
     assert mock_post.call_count == 1
     mock_sleep.assert_not_called()
+
+
+def _sent_requests(*bodies):
+    """Patch the transport; yields the prepared requests through mock calls."""
+    responses = []
+    for body in bodies:
+        response = requests.Response()
+        response.status_code = 200
+        response._content = json.dumps({"status": 0, "body": body}).encode()
+        responses.append(response)
+    return patch("requests.adapters.HTTPAdapter.send", side_effect=responses)
+
+
+def test_token_refresh_sends_secrets_in_body_not_url():
+    with open(os.environ["WITHINGS_TOKENS_FILE"], "w") as f:
+        json.dump({"access_token": "a", "refresh_token": "old-refresh"}, f)
+
+    with _sent_requests({"access_token": "b", "refresh_token": "r"}) as send:
+        WithingsClient()
+
+    request = send.call_args.args[0]
+    assert request.url == "https://wbsapi.withings.net/v2/oauth2"
+    assert "client_secret=client-secret" in request.body
+    assert "refresh_token=old-refresh" in request.body
+
+
+def test_auth_code_exchange_sends_secrets_in_body_not_url():
+    client = _client_with_tokens({"access_token": "a", "refresh_token": "r"})
+    client.tokens["auth_code"] = "the-code"
+
+    with _sent_requests({"access_token": "b", "refresh_token": "r"}) as send:
+        client._get_access_token()
+
+    request = send.call_args.args[0]
+    assert request.url == "https://wbsapi.withings.net/v2/oauth2"
+    assert "client_secret=client-secret" in request.body
+    assert "code=the-code" in request.body
+
+
+@pytest.mark.parametrize(
+    "fetch",
+    [
+        lambda c: c.get_measurements(datetime(2024, 1, 1), datetime(2024, 1, 2)),
+        lambda c: c.get_height(),
+    ],
+    ids=["measurements", "height"],
+)
+def test_getmeas_sends_access_token_in_header_not_url(fetch):
+    client = _client_with_tokens({"access_token": "a", "refresh_token": "r"})
+
+    with _sent_requests({"measuregrps": []}) as send:
+        fetch(client)
+
+    request = send.call_args.args[0]
+    assert request.url == "https://wbsapi.withings.net/measure"
+    assert request.headers["Authorization"] == "Bearer new-access"
+    assert "action=getmeas" in request.body
+    assert "new-access" not in request.body
+
+
+def test_every_request_has_a_timeout():
+    client = _client_with_tokens({"access_token": "a", "refresh_token": "r"})
+    client.tokens["auth_code"] = "the-code"
+    tokens = {"access_token": "b", "refresh_token": "r"}
+
+    with _sent_requests(tokens, tokens, {"measuregrps": []}) as send:
+        client._get_access_token()
+        client._refresh_access_token()
+        client.get_height()
+
+    assert send.call_count == 3
+    assert all(call.kwargs["timeout"] for call in send.call_args_list)
+
+
+def _weight_group(grpid):
+    return {
+        "grpid": grpid,
+        "date": int(datetime(2024, 1, 1).timestamp()),
+        "measures": [{"type": 1, "value": 80, "unit": 0}],
+    }
+
+
+def test_get_measurements_follows_pagination():
+    client = _client_with_tokens({"access_token": "a", "refresh_token": "r"})
+
+    with _sent_requests(
+        {"measuregrps": [_weight_group(1)], "more": 1, "offset": 7},
+        {"measuregrps": [_weight_group(2)], "more": 0, "offset": 0},
+    ) as send:
+        result = client.get_measurements(datetime(2024, 1, 1), datetime(2024, 1, 2))
+
+    assert [m["grpid"] for m in result] == ["1", "2"]
+    first, second = (call.args[0].body for call in send.call_args_list)
+    assert "offset" not in first
+    assert second == f"{first}&offset=7"
+
+
+def test_get_height_follows_pagination():
+    client = _client_with_tokens({"access_token": "a", "refresh_token": "r"})
+    height = {
+        "date": int(datetime(2024, 1, 1).timestamp()),
+        "measures": [{"type": 4, "value": 180, "unit": -2}],
+    }
+
+    with _sent_requests(
+        {"measuregrps": [], "more": 1, "offset": 7}, {"measuregrps": [height]}
+    ):
+        assert client.get_height() == pytest.approx(1.80)
+
+
+def test_pagination_raises_when_offset_does_not_advance():
+    client = _client_with_tokens({"access_token": "a", "refresh_token": "r"})
+    stuck = {"measuregrps": [_weight_group(1)], "more": 1, "offset": 7}
+
+    with (
+        _sent_requests(stuck, stuck),
+        pytest.raises(WithingsException, match="offset"),
+    ):
+        client.get_measurements(datetime(2024, 1, 1), datetime(2024, 1, 2))
+
+
+def test_get_measurements_updated_since_filters_by_update_time():
+    client = _client_with_tokens({"access_token": "a", "refresh_token": "r"})
+    since = datetime(2024, 3, 1)
+
+    # A measurement can reach Withings between two pages: only the first page's
+    # time is safe to resume from.
+    with _sent_requests(
+        {
+            "updatetime": "1710000000",
+            "measuregrps": [_weight_group(1)],
+            "more": 1,
+            "offset": 7,
+        },
+        {"updatetime": "1710000005", "measuregrps": [_weight_group(2)]},
+    ) as send:
+        measurements, updated_at = client.get_measurements_updated_since(since)
+
+    assert [m["grpid"] for m in measurements] == ["1", "2"]
+    assert updated_at == 1710000000
+    body = send.call_args_list[0].args[0].body
+    assert f"lastupdate={int(since.timestamp())}" in body
+    # Withings documents these as incompatible with lastupdate.
+    assert "startdate" not in body
+    assert "enddate" not in body

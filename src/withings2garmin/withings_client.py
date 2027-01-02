@@ -21,7 +21,7 @@ logger = logging.getLogger(__name__)
 
 AUTHORIZE_URL = "https://account.withings.com/oauth2_user/authorize2"
 TOKEN_URL = "https://wbsapi.withings.net/v2/oauth2"
-GETMEAS_URL = "https://wbsapi.withings.net/measure?action=getmeas"
+MEASURE_URL = "https://wbsapi.withings.net/measure"
 
 # Shared Withings developer-app credentials, used whenever
 # WITHINGS_CLIENT_ID/WITHINGS_CLIENT_SECRET aren't set via env/.env - lets
@@ -166,7 +166,7 @@ class WithingsClient:
             "redirect_uri": self.callback_url,
         }
 
-        response = requests.post(TOKEN_URL, params=params)
+        response = requests.post(TOKEN_URL, data=params)
         data = response.json()
 
         if data.get("status") != 0:
@@ -197,7 +197,7 @@ class WithingsClient:
             "refresh_token": self.tokens["refresh_token"],
         }
 
-        response = requests.post(TOKEN_URL, params=params)
+        response = requests.post(TOKEN_URL, data=params)
         data = response.json()
 
         if data.get("status") == 0:
@@ -213,18 +213,26 @@ class WithingsClient:
         else:
             logger.warning(f"Token refresh failed: {data}")
 
+    def _post_getmeas(self, params: dict) -> dict:
+        response = requests.post(
+            MEASURE_URL,
+            # Secrets stay out of the URL: requests and urllib3 put it in
+            # exception messages and debug logs.
+            headers={"Authorization": f"Bearer {self.tokens['access_token']}"},
+            data={"action": "getmeas", **params},
+        )
+        return response.json()
+
     @_retry_on_transient_network_errors
     def get_measurements(self, start_date: datetime, end_date: datetime) -> list[dict]:
         """Get measurements from Withings API."""
         params = {
-            "access_token": self.tokens["access_token"],
             "category": 1,  # All measurements
             "startdate": int(start_date.timestamp()),
             "enddate": int(end_date.timestamp()),
         }
 
-        response = requests.post(GETMEAS_URL, params=params)
-        data = response.json()
+        data = self._post_getmeas(params)
 
         if data.get("status") != 0:
             raise WithingsException(f"Measurements request failed: {data}")
@@ -238,13 +246,11 @@ class WithingsClient:
     def get_height(self) -> float | None:
         """Get user's height."""
         params = {
-            "access_token": self.tokens["access_token"],
             "meastype": 4,  # Height type
             "category": 1,
         }
 
-        response = requests.post(GETMEAS_URL, params=params)
-        data = response.json()
+        data = self._post_getmeas(params)
 
         if data.get("status") != 0:
             raise WithingsException(f"Height request failed: {data}")
